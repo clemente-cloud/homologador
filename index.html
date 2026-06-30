@@ -643,10 +643,10 @@ function renderUpload(){
     +'<div class="mode-badge">'+label+'</div>'
     +'<input type="file" id="fileInput" accept=".xlsx,.xls" style="display:none" onchange="handleFileInput(event)">'
     +'</div>'
-    +(MODE==='sucursales'?'<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#666;margin-top:10px;cursor:pointer;user-select:none">'
+    +'<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#666;margin-top:10px;cursor:pointer;user-select:none">'
       +'<input type="checkbox" id="manualMapToggle" '+(wantManualMap?'checked':'')+' onchange="wantManualMap=this.checked">'
       +'Quiero indicar manualmente qué hay en cada columna del archivo'
-    +'</label>':'')
+    +'</label>'
     +'<button class="btn-outline" onclick="uploadStep=\'mode\';render()" style="margin-top:10px">← Cambiar modo</button>'
     +'</div>';
 }
@@ -860,7 +860,7 @@ function processFile(file){
           const wb=XLSX.read(e.target.result,{type:'array'});
           workbookCache=wb;
           if(MODE==='sucursales'&&wantManualMap){
-            renderColumnMapper(wb);
+            renderColumnMapper(wb,0);
             return;
           }
           continueAfterRead(wb);
@@ -887,8 +887,8 @@ function continueAfterRead(wb){
   },30);
 }
 
-function renderColumnMapper(wb){
-  const sheetName=wb.SheetNames[0];
+function renderColumnMapper(wb,sheetIdx){
+  const sheetName=wb.SheetNames[sheetIdx||0];
   const ws=wb.Sheets[sheetName];
   const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
   let hIdx=0;
@@ -911,7 +911,7 @@ function renderColumnMapper(wb){
     <div id="upload-screen" class="page" style="justify-content:flex-start;padding-top:2rem">
       <div style="background:#fff;border:0.5px solid #EBEBEB;border-radius:12px;padding:1.5rem;max-width:620px;width:100%">
         <div style="font-size:15px;font-weight:700;color:#1a1a1a;margin-bottom:4px">¿Qué hay en cada columna?</div>
-        <div style="font-size:12px;color:#ABABAB;margin-bottom:4px">Basado en la pestaña "${sheetName}". Este mapeo se aplicará a todas las sucursales del archivo.</div>
+        <div style="font-size:12px;color:#ABABAB;margin-bottom:4px">Basado en la pestaña "${sheetName}". Este mapeo se aplicará a todas las pestañas del archivo${MODE==='madre'?' (catálogo madre y sucursales)':' (sucursales)'}.</div>
         <div style="font-size:11px;color:#A8843C;background:#FFFBEB;border:0.5px solid #FDE68A;border-radius:6px;padding:7px 10px;margin-bottom:14px">No todos los productos tienen código de barra — si tu archivo no trae esa columna, deja "Código de barra" sin asignar y se usará solo el SKU.</div>
         <div style="max-height:340px;overflow-y:auto;border:0.5px solid #F2F2F2;border-radius:8px">
           <table style="width:100%;border-collapse:collapse">
@@ -933,7 +933,8 @@ function confirmColumnMap(){
   sels.forEach(sel=>{const field=sel.value;if(field)map[field]=parseInt(sel.getAttribute('data-colidx'),10);});
   if(map.sku<0&&map.barcode<0){alert('Debes asignar al menos SKU o Código de barra.');return;}
   manualColMap=map;
-  continueAfterRead(workbookCache);
+  if(MODE==='madre')processCatalogAsync(workbookCache);
+  else continueAfterRead(workbookCache);
 }
 
 function renderSheetPicker(sheets){
@@ -972,6 +973,7 @@ function confirmMadreSheet(){
   const sel=document.getElementById('madre-sheet-sel');
   if(!sel||!workbookCache)return;
   madreSheetIdx=parseInt(sel.value);
+  if(wantManualMap){renderColumnMapper(workbookCache,madreSheetIdx);return;}
   processCatalogAsync(workbookCache);
 }
 
