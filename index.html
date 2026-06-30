@@ -268,7 +268,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
 // ── STATE ─────────────────────────────────────────────────────────────────
 let DATA=null,MODE=null,currentView='upload',alertFilter='all',sucDetail=null,uploadStep='mode',workbookCache=null,madreSheetIdx=null;
 let revisedAlerts=new Set();
-let manualColMap=null,wantManualMap=false;
+let manualColMap=null,wantManualMap=false,manualColMapMadre=null,manualColMapSucInMadre=null,currentMapKind=null;
 const MAP_FIELDS=[['','No usar'],['sku','SKU'],['barcode','Código de barra'],['nombre','Nombre'],['precio','Precio'],['seccion','Sección'],['marca','Marca'],['variante','Variante'],['contenido','Contenido'],['unidad','Unidad']];
 let sortCol=null,sortDir=1,searchQ='';
 const PAGE_SIZE=100;
@@ -352,7 +352,7 @@ function detectColumns(headerRow){
   return cols;
 }
 
-function parseSheet(wb,name){
+function parseSheet(wb,name,overrideMap){
   const ws=wb.Sheets[name];
   const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
   if(!aoa.length)return[];
@@ -361,9 +361,10 @@ function parseSheet(wb,name){
   const looksLikeHeader=row=>{const j=row.map(c=>String(c||'').toLowerCase()).join('|');return /sku|nombre|producto|precio|codigo|barra/.test(j);};
   for(let i=0;i<Math.min(aoa.length,5);i++){if(looksLikeHeader(aoa[i])){headerRowIdx=i;break;}}
   const headers=aoa[headerRowIdx];
-  const cols=manualColMap?{...manualColMap}:detectColumns(headers);
+  const map=overrideMap||manualColMap;
+  const cols=map?{...map}:detectColumns(headers);
   // Fallback: if no sku column detected, assume positional (A=sku,B=barcode,C=nombre,D=precio,E=seccion)
-  if(!manualColMap&&cols.sku===-1&&cols.nombre===-1){
+  if(!map&&cols.sku===-1&&cols.nombre===-1){
     cols.sku=0;cols.barcode=1;cols.nombre=2;cols.precio=3;cols.seccion=4;
   }
   const get=(row,idx)=>idx>=0&&idx<row.length?row[idx]:'';
@@ -429,7 +430,7 @@ function processCatalog(workbook){
   if(MODE==='madre'){
     const mIdx=madreSheetIdx!=null?madreSheetIdx:detectMadreSheet(sheets);
     const madreSheetName=sheets[mIdx];
-    const madreRaw=parseSheet(workbook,madreSheetName);
+    const madreRaw=parseSheet(workbook,madreSheetName,manualColMapMadre);
     // Deduplicate madre by SKU — keep first occurrence
     const madreSeen=new Set();
     madre=madreRaw.filter(p=>{
@@ -440,6 +441,7 @@ function processCatalog(workbook){
     // Pre-compute which sheets look like product catalogs (cache, avoid re-reading per sheet)
     const catalogSheets=sheets.filter((sh,i)=>{
       if(i===mIdx)return false;
+      if(manualColMapSucInMadre)return!/error|accion|acción|observacion|ticket/i.test(sh);
       try{
         const ws=workbook.Sheets[sh];
         const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',range:0});
@@ -451,7 +453,7 @@ function processCatalog(workbook){
         return hasId&&(hasPrice||hasNombre)&&!/(error|accion|acción|observacion|ticket|descripcion del error)/i.test(h);
       }catch(e){return false;}
     });
-    for(const sh of catalogSheets)sucursalData[sh]=parseSheet(workbook,sh);
+    for(const sh of catalogSheets)sucursalData[sh]=parseSheet(workbook,sh,manualColMapSucInMadre);
   }
   else{
     for(const sh of sheets.filter(sh=>{
@@ -654,7 +656,7 @@ function renderUpload(){
 function selectMode(m){
   if(MODE===m)return;
   MODE=m;
-  manualColMap=null;wantManualMap=false;
+  manualColMap=null;wantManualMap=false;manualColMapMadre=null;manualColMapSucInMadre=null;
   const el=document.getElementById('content');
   el.style.opacity='0';
   el.style.transition='opacity .12s ease';
@@ -887,7 +889,8 @@ function continueAfterRead(wb){
   },30);
 }
 
-function renderColumnMapper(wb,sheetIdx){
+function renderColumnMapper(wb,sheetIdx,kind){
+  currentMapKind=kind||'suc-only';
   const sheetName=wb.SheetNames[sheetIdx||0];
   const ws=wb.Sheets[sheetName];
   const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
@@ -907,12 +910,18 @@ function renderColumnMapper(wb,sheetIdx){
       <td style="padding:6px 10px"><select data-colidx="${i}" class="colmap-sel" style="font-size:11px;padding:5px 8px;border:0.5px solid #DCDCDC;border-radius:6px;font-family:inherit;background:#fff;color:#1a1a1a">${opts}</select></td>
     </tr>`;
   }).join('');
+  const copy={
+    'madre':{step:'Paso 1 de 2 · Catálogo madre',title:'¿Qué hay en cada columna del catálogo madre?',sub:`Basado en la pestaña "${sheetName}" (catálogo madre del partner). Puede venir con menos columnas que las sucursales — por ejemplo solo SKU y nombre, o SKU + barcode + nombre.`},
+    'suc-in-madre':{step:'Paso 2 de 2 · Sucursales',title:'¿Qué hay en cada columna de las sucursales?',sub:`Basado en la pestaña "${sheetName}". Este mapeo se aplicará a todas las sucursales del archivo (no afecta al catálogo madre, que ya mapeaste).`},
+    'suc-only':{step:'',title:'¿Qué hay en cada columna?',sub:`Basado en la pestaña "${sheetName}". Este mapeo se aplicará a todas las pestañas (sucursales) del archivo.`},
+  }[currentMapKind];
   document.getElementById('content').innerHTML=`
     <div id="upload-screen" class="page" style="justify-content:flex-start;padding-top:2rem">
       <div style="background:#fff;border:0.5px solid #EBEBEB;border-radius:12px;padding:1.5rem;max-width:620px;width:100%">
-        <div style="font-size:15px;font-weight:700;color:#1a1a1a;margin-bottom:4px">¿Qué hay en cada columna?</div>
-        <div style="font-size:12px;color:#ABABAB;margin-bottom:4px">Basado en la pestaña "${sheetName}". Este mapeo se aplicará a todas las pestañas del archivo${MODE==='madre'?' (catálogo madre y sucursales)':' (sucursales)'}.</div>
-        <div style="font-size:11px;color:#A8843C;background:#FFFBEB;border:0.5px solid #FDE68A;border-radius:6px;padding:7px 10px;margin-bottom:14px">No todos los productos tienen código de barra — si tu archivo no trae esa columna, deja "Código de barra" sin asignar y se usará solo el SKU.</div>
+        ${copy.step?`<div style="font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#C92B2B;margin-bottom:6px">${copy.step}</div>`:''}
+        <div style="font-size:15px;font-weight:700;color:#1a1a1a;margin-bottom:4px">${copy.title}</div>
+        <div style="font-size:12px;color:#ABABAB;margin-bottom:4px">${copy.sub}</div>
+        <div style="font-size:11px;color:#A8843C;background:#FFFBEB;border:0.5px solid #FDE68A;border-radius:6px;padding:7px 10px;margin-bottom:14px">No todos los productos tienen código de barra — si esta hoja no trae esa columna, deja "Código de barra" sin asignar y el cruce se hará solo por SKU.</div>
         <div style="max-height:340px;overflow-y:auto;border:0.5px solid #F2F2F2;border-radius:8px">
           <table style="width:100%;border-collapse:collapse">
             <thead><tr style="background:#FAFAFA"><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">COL</th><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">ENCABEZADO ORIGINAL</th><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">EJEMPLO</th><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">ES...</th></tr></thead>
@@ -921,7 +930,7 @@ function renderColumnMapper(wb,sheetIdx){
         </div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
           <button class="btn-outline" onclick="uploadStep='file';render()">← Volver</button>
-          <button class="btn-red" onclick="confirmColumnMap()">Confirmar mapeo →</button>
+          <button class="btn-red" onclick="confirmColumnMap()">${currentMapKind==='madre'?'Siguiente: mapear sucursales →':'Confirmar mapeo →'}</button>
         </div>
       </div>
     </div>`;
@@ -932,9 +941,17 @@ function confirmColumnMap(){
   const map={sku:-1,barcode:-1,nombre:-1,precio:-1,seccion:-1,marca:-1,variante:-1,contenido:-1,unidad:-1};
   sels.forEach(sel=>{const field=sel.value;if(field)map[field]=parseInt(sel.getAttribute('data-colidx'),10);});
   if(map.sku<0&&map.barcode<0){alert('Debes asignar al menos SKU o Código de barra.');return;}
-  manualColMap=map;
-  if(MODE==='madre')processCatalogAsync(workbookCache);
-  else continueAfterRead(workbookCache);
+  if(currentMapKind==='madre'){
+    manualColMapMadre=map;
+    const sucIdx=workbookCache.SheetNames.findIndex((s,i)=>i!==madreSheetIdx);
+    renderColumnMapper(workbookCache,sucIdx<0?0:sucIdx,'suc-in-madre');
+  } else if(currentMapKind==='suc-in-madre'){
+    manualColMapSucInMadre=map;
+    processCatalogAsync(workbookCache);
+  } else {
+    manualColMap=map;
+    continueAfterRead(workbookCache);
+  }
 }
 
 function renderSheetPicker(sheets){
@@ -973,7 +990,7 @@ function confirmMadreSheet(){
   const sel=document.getElementById('madre-sheet-sel');
   if(!sel||!workbookCache)return;
   madreSheetIdx=parseInt(sel.value);
-  if(wantManualMap){renderColumnMapper(workbookCache,madreSheetIdx);return;}
+  if(wantManualMap){renderColumnMapper(workbookCache,madreSheetIdx,'madre');return;}
   processCatalogAsync(workbookCache);
 }
 
@@ -1006,7 +1023,7 @@ function unlockNav(){
 }
 
 function resetApp(){
-  DATA=null;MODE=null;uploadStep='mode';sucDetail=null;alertFilter='all';sortCol=null;sortDir=1;searchQ='';workbookCache=null;madreSheetIdx=null;revisedAlerts=new Set();metricsAnimCache={};manualColMap=null;wantManualMap=false;
+  DATA=null;MODE=null;uploadStep='mode';sucDetail=null;alertFilter='all';sortCol=null;sortDir=1;searchQ='';workbookCache=null;madreSheetIdx=null;revisedAlerts=new Set();metricsAnimCache={};manualColMap=null;wantManualMap=false;manualColMapMadre=null;manualColMapSucInMadre=null;
   ['catalogo','crear','delist','alertas','sucursales'].forEach(id=>document.getElementById('nav-'+id).classList.add('disabled'));
   ['badge-crear','badge-delist','badge-alertas'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
   document.getElementById('mode-tag').style.display='none';
