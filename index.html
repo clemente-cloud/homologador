@@ -268,6 +268,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
 // ── STATE ─────────────────────────────────────────────────────────────────
 let DATA=null,MODE=null,currentView='upload',alertFilter='all',sucDetail=null,uploadStep='mode',workbookCache=null,madreSheetIdx=null;
 let revisedAlerts=new Set();
+let manualColMap=null,wantManualMap=false;
+const MAP_FIELDS=[['','No usar'],['sku','SKU'],['barcode','Código de barra'],['nombre','Nombre'],['precio','Precio'],['seccion','Sección'],['marca','Marca'],['variante','Variante'],['contenido','Contenido'],['unidad','Unidad']];
 let sortCol=null,sortDir=1,searchQ='';
 const PAGE_SIZE=100;
 let visibleRows=PAGE_SIZE;
@@ -359,9 +361,9 @@ function parseSheet(wb,name){
   const looksLikeHeader=row=>{const j=row.map(c=>String(c||'').toLowerCase()).join('|');return /sku|nombre|producto|precio|codigo|barra/.test(j);};
   for(let i=0;i<Math.min(aoa.length,5);i++){if(looksLikeHeader(aoa[i])){headerRowIdx=i;break;}}
   const headers=aoa[headerRowIdx];
-  const cols=detectColumns(headers);
+  const cols=manualColMap?{...manualColMap}:detectColumns(headers);
   // Fallback: if no sku column detected, assume positional (A=sku,B=barcode,C=nombre,D=precio,E=seccion)
-  if(cols.sku===-1&&cols.nombre===-1){
+  if(!manualColMap&&cols.sku===-1&&cols.nombre===-1){
     cols.sku=0;cols.barcode=1;cols.nombre=2;cols.precio=3;cols.seccion=4;
   }
   const get=(row,idx)=>idx>=0&&idx<row.length?row[idx]:'';
@@ -422,7 +424,7 @@ function processCatalog(workbook){
     const aoa0=XLSX.utils.sheet_to_json(firstSheet,{header:1,defval:''});
     let hIdx=0;
     for(let i=0;i<Math.min(aoa0.length,5);i++){const j=aoa0[i].map(c=>String(c||'').toLowerCase()).join('|');if(/sku|nombre|producto|precio|codigo|barra/.test(j)){hIdx=i;break;}}
-    detectedCols=detectColumns(aoa0[hIdx]||[]);
+    detectedCols=manualColMap?{...manualColMap}:detectColumns(aoa0[hIdx]||[]);
   }catch(e){}
   if(MODE==='madre'){
     const mIdx=madreSheetIdx!=null?madreSheetIdx:detectMadreSheet(sheets);
@@ -641,13 +643,18 @@ function renderUpload(){
     +'<div class="mode-badge">'+label+'</div>'
     +'<input type="file" id="fileInput" accept=".xlsx,.xls" style="display:none" onchange="handleFileInput(event)">'
     +'</div>'
-    +'<button class="btn-outline" onclick="uploadStep=\'mode\';render()" style="margin-top:-0.5rem">← Cambiar modo</button>'
+    +(MODE==='sucursales'?'<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#666;margin-top:10px;cursor:pointer;user-select:none">'
+      +'<input type="checkbox" id="manualMapToggle" '+(wantManualMap?'checked':'')+' onchange="wantManualMap=this.checked">'
+      +'Quiero indicar manualmente qué hay en cada columna del archivo'
+    +'</label>':'')
+    +'<button class="btn-outline" onclick="uploadStep=\'mode\';render()" style="margin-top:10px">← Cambiar modo</button>'
     +'</div>';
 }
 
 function selectMode(m){
   if(MODE===m)return;
   MODE=m;
+  manualColMap=null;wantManualMap=false;
   const el=document.getElementById('content');
   el.style.opacity='0';
   el.style.transition='opacity .12s ease';
@@ -687,8 +694,8 @@ function validateWorkbook(workbook){
       const j=aoa[i].map(c=>String(c||'').toLowerCase()).join('|');
       if(/sku|nombre|producto|precio|codigo|barra/.test(j)){hIdx=i;break;}
     }
-    const cols=detectColumns(aoa[hIdx]||[]);
-    if(cols.sku<0&&cols.nombre<0)continue; // not a catalog sheet
+    const cols=manualColMap?{...manualColMap}:detectColumns(aoa[hIdx]||[]);
+    if(cols.sku<0&&cols.nombre<0&&cols.barcode<0)continue; // not a catalog sheet
 
     const get=(row,idx)=>idx>=0&&idx<row.length?row[idx]:'';
     const skusSeen={};
@@ -751,7 +758,7 @@ function validateWorkbook(workbook){
     if(!aoa||aoa.length<2)continue;
     let hIdx=0;
     for(let i=0;i<Math.min(aoa.length,5);i++){const j=aoa[i].map(c=>String(c||'').toLowerCase()).join('|');if(/sku|nombre|precio/.test(j)){hIdx=i;break;}}
-    const cols=detectColumns(aoa[hIdx]||[]);
+    const cols=manualColMap?{...manualColMap}:detectColumns(aoa[hIdx]||[]);
     if(cols.seccion<0)continue;
     const get=(row,idx)=>idx>=0&&idx<row.length?row[idx]:'';
     for(let r=hIdx+1;r<aoa.length;r++){
@@ -852,25 +859,81 @@ function processFile(file){
         setTimeout(()=>{
           const wb=XLSX.read(e.target.result,{type:'array'});
           workbookCache=wb;
-          // Run validation first
-          setProgress('Validando archivo...',20);
-          setTimeout(()=>{
-            const issues=validateWorkbook(wb);
-            const proceed=()=>{
-              if(MODE==='madre'){
-                madreSheetIdx=detectMadreSheet(wb.SheetNames);
-                renderSheetPicker(wb.SheetNames);
-              } else {
-                processCatalogAsync(wb);
-              }
-            };
-            renderValidation(issues, proceed);
-          },30);
+          if(MODE==='sucursales'&&wantManualMap){
+            renderColumnMapper(wb);
+            return;
+          }
+          continueAfterRead(wb);
         },30);
       }catch(err){alert('Error al procesar: '+err.message);}
     };
     reader.readAsArrayBuffer(file);
   },30);
+}
+
+function continueAfterRead(wb){
+  setProgress('Validando archivo...',20);
+  setTimeout(()=>{
+    const issues=validateWorkbook(wb);
+    const proceed=()=>{
+      if(MODE==='madre'){
+        madreSheetIdx=detectMadreSheet(wb.SheetNames);
+        renderSheetPicker(wb.SheetNames);
+      } else {
+        processCatalogAsync(wb);
+      }
+    };
+    renderValidation(issues, proceed);
+  },30);
+}
+
+function renderColumnMapper(wb){
+  const sheetName=wb.SheetNames[0];
+  const ws=wb.Sheets[sheetName];
+  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
+  let hIdx=0;
+  for(let i=0;i<Math.min(aoa.length,5);i++){const j=aoa[i].map(c=>String(c||'').toLowerCase()).join('|');if(/sku|nombre|producto|precio|codigo|barra/.test(j)){hIdx=i;break;}}
+  const headers=aoa[hIdx]||[];
+  const sample=aoa[hIdx+1]||[];
+  const guess=detectColumns(headers);
+  const guessByCol={};
+  Object.entries(guess).forEach(([field,idx])=>{if(idx>=0)guessByCol[idx]=field;});
+  const rows=headers.map((h,i)=>{
+    const opts=MAP_FIELDS.map(([val,label])=>`<option value="${val}" ${guessByCol[i]===val?'selected':''}>${label}</option>`).join('');
+    return `<tr>
+      <td style="padding:6px 10px;font-size:11px;color:#888;font-weight:600">${String.fromCharCode(65+i)}</td>
+      <td style="padding:6px 10px;font-size:12px;color:#1a1a1a;font-weight:500">${h||'(sin título)'}</td>
+      <td style="padding:6px 10px;font-size:11px;color:#ABABAB;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sample[i]!==undefined?String(sample[i]):''}</td>
+      <td style="padding:6px 10px"><select data-colidx="${i}" class="colmap-sel" style="font-size:11px;padding:5px 8px;border:0.5px solid #DCDCDC;border-radius:6px;font-family:inherit;background:#fff;color:#1a1a1a">${opts}</select></td>
+    </tr>`;
+  }).join('');
+  document.getElementById('content').innerHTML=`
+    <div id="upload-screen" class="page" style="justify-content:flex-start;padding-top:2rem">
+      <div style="background:#fff;border:0.5px solid #EBEBEB;border-radius:12px;padding:1.5rem;max-width:620px;width:100%">
+        <div style="font-size:15px;font-weight:700;color:#1a1a1a;margin-bottom:4px">¿Qué hay en cada columna?</div>
+        <div style="font-size:12px;color:#ABABAB;margin-bottom:4px">Basado en la pestaña "${sheetName}". Este mapeo se aplicará a todas las sucursales del archivo.</div>
+        <div style="font-size:11px;color:#A8843C;background:#FFFBEB;border:0.5px solid #FDE68A;border-radius:6px;padding:7px 10px;margin-bottom:14px">No todos los productos tienen código de barra — si tu archivo no trae esa columna, deja "Código de barra" sin asignar y se usará solo el SKU.</div>
+        <div style="max-height:340px;overflow-y:auto;border:0.5px solid #F2F2F2;border-radius:8px">
+          <table style="width:100%;border-collapse:collapse">
+            <thead><tr style="background:#FAFAFA"><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">COL</th><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">ENCABEZADO ORIGINAL</th><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">EJEMPLO</th><th style="padding:6px 10px;font-size:10px;color:#ABABAB;text-align:left">ES...</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+          <button class="btn-outline" onclick="uploadStep='file';render()">← Volver</button>
+          <button class="btn-red" onclick="confirmColumnMap()">Confirmar mapeo →</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function confirmColumnMap(){
+  const sels=document.querySelectorAll('.colmap-sel');
+  const map={sku:-1,barcode:-1,nombre:-1,precio:-1,seccion:-1,marca:-1,variante:-1,contenido:-1,unidad:-1};
+  sels.forEach(sel=>{const field=sel.value;if(field)map[field]=parseInt(sel.getAttribute('data-colidx'),10);});
+  if(map.sku<0&&map.barcode<0){alert('Debes asignar al menos SKU o Código de barra.');return;}
+  manualColMap=map;
+  continueAfterRead(workbookCache);
 }
 
 function renderSheetPicker(sheets){
@@ -941,7 +1004,7 @@ function unlockNav(){
 }
 
 function resetApp(){
-  DATA=null;MODE=null;uploadStep='mode';sucDetail=null;alertFilter='all';sortCol=null;sortDir=1;searchQ='';workbookCache=null;madreSheetIdx=null;revisedAlerts=new Set();metricsAnimCache={};
+  DATA=null;MODE=null;uploadStep='mode';sucDetail=null;alertFilter='all';sortCol=null;sortDir=1;searchQ='';workbookCache=null;madreSheetIdx=null;revisedAlerts=new Set();metricsAnimCache={};manualColMap=null;wantManualMap=false;
   ['catalogo','crear','delist','alertas','sucursales'].forEach(id=>document.getElementById('nav-'+id).classList.add('disabled'));
   ['badge-crear','badge-delist','badge-alertas'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
   document.getElementById('mode-tag').style.display='none';
