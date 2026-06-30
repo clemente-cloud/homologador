@@ -262,6 +262,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
 <script>
 // ── STATE ─────────────────────────────────────────────────────────────────
 let DATA=null,MODE=null,currentView='upload',alertFilter='all',sucDetail=null,uploadStep='mode',workbookCache=null,madreSheetIdx=null;
+let revisedAlerts=new Set();
 let sortCol=null,sortDir=1,searchQ='';
 const PAGE_SIZE=100;
 let visibleRows=PAGE_SIZE;
@@ -483,7 +484,7 @@ function processCatalog(workbook){
           const m=res.match;
           if(res.type==='sku_only')alertas.push({sku:p.sku,tipo:'Barcode diferente',detalle:`Sucursal: ${p.barcode||'—'} | Madre: ${m.barcode||'—'}`,sucursales:suc,severidad:'warning',rows:[{sucursal:suc,valor:p.barcode||'—'},{sucursal:'Catálogo madre',valor:m.barcode||'—'}]});
           if(res.type==='barcode_only')alertas.push({sku:p.sku||m.sku,tipo:'SKU diferente',detalle:`Sucursal: ${p.sku} | Madre: ${m.sku}`,sucursales:suc,severidad:'warning',rows:[{sucursal:suc,valor:p.sku},{sucursal:'Catálogo madre',valor:m.sku}]});
-          if(res.type==='similar')alertas.push({sku:p.sku,tipo:'Posible duplicado',detalle:`"${p.nombre}" ≈ "${m.nombre}"`,sucursales:suc,severidad:'info',rows:[{sucursal:suc,valor:p.nombre},{sucursal:'Catálogo madre',valor:m.nombre}]});
+          if(res.type==='similar')alertas.push({sku:p.sku,tipo:'Posible duplicado',matchAuto:true,score:res.score,detalle:`"${p.nombre}" ≈ "${m.nombre}" (${Math.round(res.score*100)}% similitud)`,sucursales:suc,severidad:'info',rows:[{sucursal:suc,valor:p.nombre},{sucursal:'Catálogo madre',valor:m.nombre}]});
           if(p.precio!==m.precio)alertas.push({sku:p.sku,tipo:'Precio diferente',detalle:`Sucursal: $${p.precio.toLocaleString()} | Madre: $${m.precio.toLocaleString()}`,sucursales:suc,severidad:'warning',rows:[{sucursal:suc,valor:'$'+p.precio.toLocaleString()},{sucursal:'Catálogo madre',valor:'$'+m.precio.toLocaleString()}]});
           if(p.seccion.toLowerCase()!==m.seccion.toLowerCase()&&p.seccion&&m.seccion)alertas.push({sku:p.sku,tipo:'Sección diferente',detalle:`Sucursal: ${p.seccion} | Madre: ${m.seccion}`,sucursales:suc,severidad:'danger',rows:[{sucursal:suc,valor:p.seccion},{sucursal:'Catálogo madre',valor:m.seccion}]});
           if(p.nombre.toLowerCase()!==m.nombre.toLowerCase()&&p.nombre&&m.nombre&&res.type!=='similar')alertas.push({sku:p.sku,tipo:'Nombre diferente',detalle:`Sucursal: ${p.nombre} | Madre: ${m.nombre}`,sucursales:suc,severidad:'info',rows:[{sucursal:suc,valor:p.nombre},{sucursal:'Catálogo madre',valor:m.nombre}]});
@@ -935,7 +936,7 @@ function unlockNav(){
 }
 
 function resetApp(){
-  DATA=null;MODE=null;uploadStep='mode';sucDetail=null;alertFilter='all';sortCol=null;sortDir=1;searchQ='';workbookCache=null;madreSheetIdx=null;
+  DATA=null;MODE=null;uploadStep='mode';sucDetail=null;alertFilter='all';sortCol=null;sortDir=1;searchQ='';workbookCache=null;madreSheetIdx=null;revisedAlerts=new Set();
   ['catalogo','crear','delist','alertas','sucursales'].forEach(id=>document.getElementById('nav-'+id).classList.add('disabled'));
   ['badge-crear','badge-delist','badge-alertas'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
   document.getElementById('mode-tag').style.display='none';
@@ -983,7 +984,7 @@ function renderMetrics(){
     <div class="metric"><div class="metric-lbl">${isMadre?'SKUs MADRE':'SKUs ÚNICOS'}</div><div class="metric-val">${total}</div><div class="mbar"><div class="mbar-fill" style="width:100%;background:#C92B2B"></div></div></div>
     <div class="metric"><div class="metric-lbl">A CREAR</div><div class="metric-val red">${d.crear.length}</div><div class="mbar"><div class="mbar-fill" style="width:${total?Math.round(d.crear.length/total*100):0}%;background:#C92B2B"></div></div></div>
     ${isMadre?`<div class="metric"><div class="metric-lbl">DELIST</div><div class="metric-val orange">${d.delist.length}</div><div class="mbar"><div class="mbar-fill" style="width:${total?Math.round(d.delist.length/total*100):0}%;background:#D97706"></div></div></div>`:''}
-    <div class="metric"><div class="metric-lbl">ALERTAS</div><div class="metric-val ${d.alertas.length>0?'orange':''}">${d.alertas.length}</div><div class="mbar"><div class="mbar-fill" style="width:${Math.min(100,d.alertas.length*3)}%;background:#D97706"></div></div></div>
+    <div class="metric"><div class="metric-lbl">ALERTAS</div><div class="metric-val ${d.alertas.length>0?'orange':''}">${d.alertas.length}</div><div class="mbar"><div class="mbar-fill" style="width:${Math.min(100,d.alertas.length*3)}%;background:#D97706"></div></div>${d.alertas.length?`<div style="font-size:10px;margin-top:3px;display:flex;gap:6px;flex-wrap:wrap"><span style="color:#C92B2B">●${d.alertas.filter(a=>a.severidad==='danger').length} críticas</span><span style="color:#D97706">●${d.alertas.filter(a=>a.severidad==='warning').length} medias</span><span style="color:#3B82F6">●${d.alertas.filter(a=>a.severidad==='info').length} info</span></div>`:''}</div>
     <div class="metric"><div class="metric-lbl">SUCURSALES</div><div class="metric-val">${d.sucursales.length}</div><div class="mbar"><div class="mbar-fill" style="width:100%;background:#C92B2B"></div></div></div>
   </div>`;
 }
@@ -1205,13 +1206,21 @@ function renderAlertas(){
   const sorted=[...DATA.alertas].sort((a,b)=>sevOrder[a.severidad]-sevOrder[b.severidad]);
   const filtered=alertFilter==='all'?sorted:sorted.filter(a=>a.severidad===alertFilter);
   const counts={danger:DATA.alertas.filter(a=>a.severidad==='danger').length,warning:DATA.alertas.filter(a=>a.severidad==='warning').length,info:DATA.alertas.filter(a=>a.severidad==='info').length};
+  const matchAutoCount=DATA.alertas.filter(a=>a.matchAuto).length;
+  const revisedCount=revisedAlerts.size;
   const filters=[['all','Todas','#888','#ABABAB',DATA.alertas.length],['danger','Sección diferente','#991b1b','#C92B2B',counts.danger],['warning','Precio diferente','#92400e','#D97706',counts.warning],['info','Nombre / SKU','#1e40af','#3B82F6',counts.info]]
     .map(([val,label,color,border,count])=>{
       const active=alertFilter===val;
       return`<button class="filt-btn" style="background:${active?border+'18':'transparent'};border-color:${border};color:${color};font-weight:${active?600:400}" onclick="setFilter('${val}')">${label} <span style="opacity:.6">(${count})</span></button>`;
     }).join('');
+  const revisedBar=DATA.alertas.length?`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#666;margin:4px 2px 10px">
+      <span>✅ ${revisedCount} de ${DATA.alertas.length} revisadas <span style="opacity:.6">(solo en esta sesión, no se guarda)</span></span>
+      ${matchAutoCount?`<span style="color:#7C3AED;font-weight:600">🔍 ${matchAutoCount} ${matchAutoCount===1?'match automático':'matches automáticos'} por similitud de texto — revisar con prioridad</span>`:''}
+    </div>`:'';
   if(filtered.length===0&&(!DATA.seccionesSimilares||DATA.seccionesSimilares.length===0))return renderMetrics()+`<div class="filter-bar page">${filters}</div><div class="card"><div class="empty"><span class="empty-icon">✅</span><div class="empty-title">Sin alertas aquí</div><div class="empty-sub">Todos los productos coinciden en esta categoría</div></div></div>`;
   const items=filtered.map((a,idx)=>{
+    const oidx=DATA.alertas.indexOf(a);
+    const isRevised=revisedAlerts.has(oidx);
     const dotColor=a.severidad==='danger'?'#C92B2B':a.severidad==='warning'?'#D97706':'#3B82F6';
     const btype=a.severidad==='danger'?'red':a.severidad==='warning'?'orange':'blue';
     const colLabel=a.tipo.includes('Precio')?'Precio':a.tipo.includes('Sección')?'Sección':a.tipo.includes('Nombre')?'Nombre':'Valor';
@@ -1220,11 +1229,12 @@ function renderAlertas(){
       if(a.tipo.includes('Precio')){if(i===0&&arr.length>1)extra='<span class="diff-low">▼ más bajo</span>';if(i===arr.length-1&&arr.length>1&&arr[0].valor!==r.valor)extra='<span class="diff-high">▲ más alto</span>';}
       return`<tr><td>${r.sucursal}</td><td style="font-weight:500">${r.valor}${extra}</td></tr>`;
     }).join('');
-    return`<div class="alert-item" onclick="toggleAlert(${idx})">
+    return`<div class="alert-item" style="${isRevised?'opacity:.55':''}" onclick="toggleAlert(${idx})">
       <div class="alert-head">
+        <input type="checkbox" ${isRevised?'checked':''} onclick="event.stopPropagation();toggleRevised(${oidx})" style="margin-top:3px;cursor:pointer" title="Marcar como revisada (solo esta sesión)">
         <div class="alert-dot" style="background:${dotColor}"></div>
         <div style="flex:1;min-width:0">
-          <div class="alert-sku">${a.sku} &nbsp;${badge(btype,a.tipo)}</div>
+          <div class="alert-sku">${a.sku} &nbsp;${badge(btype,a.tipo)}${a.matchAuto?' <span style="background:#EDE9FE;color:#7C3AED;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px">🔍 MATCH AUTOMÁTICO</span>':''}</div>
           <div class="alert-det">${a.detalle}</div>
           <div class="alert-sucs">🏪 ${a.sucursales}</div>
         </div>
@@ -1249,8 +1259,9 @@ function renderAlertas(){
       <div class="seccion-list">${grupos}</div>
     </div>`;
   }
-  return renderMetrics()+seccionBanner+`<div class="filter-bar page">${filters}</div><div class="card page">${items}</div>`;
+  return renderMetrics()+seccionBanner+`<div class="filter-bar page">${filters}</div>${revisedBar}<div class="card page">${items}</div>`;
 }
+function toggleRevised(oidx){if(revisedAlerts.has(oidx))revisedAlerts.delete(oidx);else revisedAlerts.add(oidx);render();}
 function toggleAlert(idx){const b=document.getElementById('abody-'+idx),c=document.getElementById('chev-'+idx);if(!b)return;const o=b.classList.contains('open');b.classList.toggle('open',!o);c.classList.toggle('open',!o);}
 function setFilter(f){alertFilter=f;render();}
 
